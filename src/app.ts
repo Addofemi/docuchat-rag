@@ -10,7 +10,7 @@ import helmet from 'helmet';
 // import { errorHandler } from './middleware/error-handler'; // skip
 
 // Import routes (you will create these in upcoming lessons)
-// import { authRoutes } from './routes/auth.routes';
+ import { authRoutes } from './routes/auth.routes';
 
 // CHANGED: added "export" so service.ts can import it
 export const app = express();
@@ -42,7 +42,7 @@ app.get('/health', (req, res) => {
 });
 
 // === ROUTES (mounted here as you build them) === //optional
-// app.use('/api/v1/auth', authRoutes);
+ app.use('/api/v1/auth', authRoutes);
 // app.use('/api/v1/documents', documentRoutes);
 // app.use('/api/v1/chat', chatRoutes);
 

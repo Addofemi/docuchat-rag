@@ -1,5 +1,3 @@
-// src/routes/auth.ts
-
 import { Router } from 'express';
 import * as authService from '../services/auth.service';
 
@@ -44,4 +42,5 @@ router.post('/logout', async (req, res, next) => {
   }
 });
 
-export default router;
+// CHANGED: named export to match the placeholder in app.ts. The lesson uses: export default router;
+export const authRoutes = router;
