@@ -4,12 +4,12 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"       // Postgresql for development
+  provider = "postgresql"
 }
 
 model User {
   id            String    @id @default(cuid())
-  name          String?   // CHANGED: was "String". The lesson's register doesn't send a name
+  name          String?
   email         String    @unique
   passwordHash  String
   role          String    @default("user")
@@ -19,11 +19,11 @@ model User {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  // CHANGED: opposite sides of the relations
   refreshTokens RefreshToken[]
   roles         UserRole[]
   usageLogs     UsageLog[]
   conversations Conversation[]
+  documents     Document[]
 
   @@index([email])
 }
@@ -31,7 +31,7 @@ model User {
 model RefreshToken {
   id        String   @id @default(uuid())
   userId    String
-  token     String   @unique  // SHA-256 hash of the actual token
+  token     String   @unique
   expiresAt DateTime
   createdAt DateTime @default(now())
 
@@ -41,7 +41,6 @@ model RefreshToken {
   @@index([expiresAt])
 }
 
-// CHANGED: added, because auth.events.ts uses it
 model UsageLog {
   id        String   @id @default(cuid())
   userId    String
@@ -57,24 +56,24 @@ model UsageLog {
   @@index([createdAt])
 }
 
-// CHANGED: added, because auth.events.ts uses it
 model Conversation {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
   userId    String
   title     String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
 
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages  Message[]
 
   @@index([userId])
 }
 
 model Role {
   id          String   @id @default(uuid())
-  name        String   @unique   // 'admin', 'member', 'viewer'
+  name        String   @unique
   description String?
-  isDefault   Boolean  @default(false)  // New users get this role
+  isDefault   Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -84,10 +83,10 @@ model Role {
 
 model Permission {
   id          String   @id @default(uuid())
-  name        String   @unique   // 'documents:create'
+  name        String   @unique
   description String?
-  resource    String              // 'documents'
-  action      String              // 'create'
+  resource    String
+  action      String
   createdAt   DateTime @default(now())
 
   roles       RolePermission[]
@@ -99,7 +98,7 @@ model UserRole {
   userId     String
   roleId     String
   assignedAt DateTime @default(now())
-  assignedBy String?  // Who assigned this role (for audit)
+  assignedBy String?
 
   user       User @relation(fields: [userId], references: [id], onDelete: Cascade)
   role       Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
@@ -115,4 +114,72 @@ model RolePermission {
   permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
 
   @@id([roleId, permissionId])
+}
+
+model Document {
+  id            String    @id @default(cuid())
+  userId        String
+  title         String
+  description   String?
+  filename      String
+  content       String    @default("")
+  fileSizeBytes Int       @default(0)
+  mimeType      String?
+  status        String    @default("pending")
+  chunkCount    Int       @default(0)
+  error         String?
+  deletedAt     DateTime?
+  deletedBy     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chunks        Chunk[]
+  messages      Message[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([deletedAt])
+}
+
+model Chunk {
+  id         String   @id @default(cuid())
+  documentId String
+  index      Int
+  content    String
+  tokenCount Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId])
+}
+
+model Message {
+  id               String       @id @default(cuid())
+  conversationId   String
+  documentId       String?
+  role             String
+  content          String
+  promptTokens     Int          @default(0)
+  completionTokens Int          @default(0)
+  costUsd          Float        @default(0)
+  createdAt        DateTime     @default(now())
+
+  conversation     Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  document         Document?    @relation(fields: [documentId], references: [id], onDelete: SetNull)
+
+  @@index([conversationId])
+  @@index([documentId])
+}
+
+model WebhookEvent {
+  id          String    @id
+  provider    String
+  eventType   String
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+  payload     String
+
+  @@index([provider, eventType])
 }
