@@ -4,6 +4,7 @@ import './events/admin.events';
 import './events/document.events';
 import './queues/document.worker';
 import webhookRoutes from './routes/webhooks';
+import './events/cache.events';
 
 import express from 'express';
 import cors from 'cors';

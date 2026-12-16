@@ -3,6 +3,11 @@ import * as authService from '../services/auth.service';
 
 const router = Router();
 
+router.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
 router.post('/register', async (req, res, next) => {
   try {
     const user = await authService.register(req.body);

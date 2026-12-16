@@ -3,6 +3,8 @@ import { NotFoundError } from '../lib/errors';
 import { appEvents } from '../lib/events';
 import { DOC_EVENTS } from '../events/document.events';
 import { getUserPermissions } from './rbac.service';
+import { cacheGet, cacheSet, CACHE_TTL } from '../lib/cache';
+
 
 export interface ListDocumentsOptions {
   page: number;
@@ -69,17 +71,30 @@ export async function listDocuments(
 }
 
 export async function getDocument(documentId: string, userId: string) {
-  const doc = await prisma.document.findFirst({
-    where: {
-      id: documentId,
-      deletedAt: null,
-    },
-  });
+  const cacheKey = `doc:${documentId}`;
 
-  if (!doc) {
-    throw new NotFoundError('Document not found');
+  // 1. Check Redis cache first
+  let doc = await cacheGet<any>(cacheKey);
+
+  if (doc) {
+    console.log(`Cache HIT: ${cacheKey}`);
+  } else {
+    console.log(`Cache MISS: ${cacheKey} — querying database`);
+    doc = await prisma.document.findFirst({
+      where: {
+        id: documentId,
+        deletedAt: null,
+      },
+    });
+
+    if (!doc) {
+      throw new NotFoundError('Document not found');
+    }
+
+    await cacheSet(cacheKey, doc, CACHE_TTL.DOCUMENT);
   }
 
+  // 2. Enforce ownership / admin access on both hit and miss
   if (doc.userId !== userId) {
     const permissions = await getUserPermissions(userId);
     if (!permissions.has('users:manage')) {

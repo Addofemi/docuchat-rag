@@ -1,5 +1,11 @@
 import { prisma } from '../lib/prisma';
 import { NotFoundError } from '../lib/errors';
+import {
+  cacheGet,
+  cacheSet,
+  cacheDelPattern,
+  CACHE_TTL,
+} from '../lib/cache';
 
 export async function listConversations(
   userId: string,
@@ -7,16 +13,26 @@ export async function listConversations(
 ) {
   const { page, limit } = options;
 
+  // Build a unique cache key per user and pagination state (e.g., conversations:user123:1:20)
+  const cacheKey = `conversations:${userId}:${page}:${limit}`;
+
+  // 1. Check Redis cache first (Cache-Aside pattern)
+  const cached = await cacheGet<any>(cacheKey);
+  if (cached) {
+    return cached; // Cache HIT — skip database queries completely
+  }
+
+  // 2. Cache MISS — fetch paginated conversations and total count in parallel
   const [conversations, total] = await Promise.all([
     prisma.conversation.findMany({
       where: { userId },
-      orderBy: { updatedAt: 'desc' },
+      orderBy: { updatedAt: 'desc' }, // Most recently active conversations first
       skip: (page - 1) * limit,
       take: limit,
       include: {
         messages: {
           orderBy: { createdAt: 'desc' },
-          take: 1,
+          take: 1, // Only grab the latest message for preview without N+1 queries
           select: {
             content: true,
             role: true,
@@ -24,14 +40,15 @@ export async function listConversations(
           },
         },
         _count: {
-          select: { messages: true },
+          select: { messages: true }, // Total message count per conversation
         },
       },
     }),
     prisma.conversation.count({ where: { userId } }),
   ]);
 
-  return {
+  // Shape the response cleanly before caching and returning
+  const result = {
     data: conversations.map((conv) => ({
       id: conv.id,
       title: conv.title,
@@ -45,15 +62,26 @@ export async function listConversations(
       total,
     },
   };
+
+  // 3. Store result in Redis for 2 minutes (CACHE_TTL.CONVERSATION_LIST = 120s)
+  await cacheSet(cacheKey, result, CACHE_TTL.CONVERSATION_LIST);
+
+  return result;
 }
 
 export async function createConversation(userId: string, title: string) {
-  return prisma.conversation.create({
+  // Insert the new conversation record into PostgreSQL
+  const conversation = await prisma.conversation.create({
     data: {
       userId,
       title,
     },
   });
+
+  // Invalidate all cached conversation list pages for this user so the new chat appears immediately
+  await cacheDelPattern(`conversations:${userId}:*`);
+
+  return conversation;
 }
 
 export async function sendMessage(data: {
@@ -62,6 +90,7 @@ export async function sendMessage(data: {
   content: string;
   documentId?: string;
 }) {
+  // If the message references a document, verify it exists and hasn't been soft-deleted
   if (data.documentId) {
     const doc = await prisma.document.findFirst({
       where: { id: data.documentId, deletedAt: null },
@@ -71,7 +100,8 @@ export async function sendMessage(data: {
     }
   }
 
-  return prisma.$transaction(async (tx) => {
+  // Run all writes inside an ACID transaction so either everything succeeds or nothing is saved
+  const result = await prisma.$transaction(async (tx) => {
     // 1. Verify the conversation belongs to this user
     const conversation = await tx.conversation.findFirst({
       where: { id: data.conversationId, userId: data.userId },
@@ -90,7 +120,7 @@ export async function sendMessage(data: {
       },
     });
 
-    // 3. Touch the conversation's updatedAt
+    // 3. Touch the conversation's updatedAt so it bubbles to the top of the list
     await tx.conversation.update({
       where: { id: data.conversationId },
       data: { updatedAt: new Date() },
@@ -121,4 +151,9 @@ export async function sendMessage(data: {
 
     return { userMessage, assistantMessage };
   });
+
+  // Bust cached conversation lists so lastMessage, messageCount, and sort order update immediately
+  await cacheDelPattern(`conversations:${data.userId}:*`);
+
+  return result;
 }

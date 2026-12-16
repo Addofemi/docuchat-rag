@@ -1,7 +1,9 @@
+// src/routes/chat.routes.ts
 import { Router } from 'express';
 import { authenticate } from '../middleware/authenticate';
 import { requirePermission } from '../middleware/authorize';
 import { validate } from '../middleware/validate';
+import { conditionalGet } from '../middleware/etag'; // Generates ETag & handles 304 Not Modified
 import {
   listConversationsSchema,
   createConversationSchema,
@@ -10,12 +12,16 @@ import {
 import * as conversationService from '../services/conversation.service';
 
 const router = Router();
+
+// Every chat/conversation route requires a valid JWT
 router.use(authenticate);
 
+// List user's conversations (uses Redis cache in service + ETag HTTP caching in middleware)
 router.get(
   '/',
   requirePermission('conversations:read'),
   validate(listConversationsSchema),
+  conditionalGet('private, no-cache'), // <-- Attaches ETag & returns 304 if conversation list hasn't changed
   async (req, res, next) => {
     try {
       const result = await conversationService.listConversations(
@@ -29,6 +35,7 @@ router.get(
   }
 );
 
+// Create a new conversation (busts cached conversation list in service)
 router.post(
   '/',
   requirePermission('conversations:create'),
@@ -46,6 +53,7 @@ router.post(
   }
 );
 
+// Send a message inside a conversation (runs atomically & busts cached conversation list)
 router.post(
   '/:id/messages',
   requirePermission('conversations:create'),

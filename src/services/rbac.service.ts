@@ -1,31 +1,37 @@
 // src/services/rbac.service.ts
 import { prisma } from '../lib/prisma';
+import { cacheGetOrSet, CACHE_TTL } from '../lib/cache';
 
 export async function getUserPermissions(
   userId: string
 ): Promise<Set<string>> {
-// Cached
-  const userRoles = await prisma.userRole.findMany({
-    where: { userId },
-    include: {
-      role: {
+  const cachedPermissions = await cacheGetOrSet<string[]>(
+    `permissions:${userId}`,
+    CACHE_TTL.PERMISSIONS,
+    async () => {
+      const userRoles = await prisma.userRole.findMany({
+        where: { userId },
         include: {
-          permissions: {
-            include: { permission: true },
+          role: {
+            include: {
+              permissions: {
+                include: { permission: true },
+              },
+            },
           },
         },
-      },
-    },
-  });
+      });
 
-  const permissions = new Set<string>();
-  // for (const ur of roles) {                  // original (lesson)
-  for (const ur of userRoles) {                 // CHANGED: the variable above is userRoles
-    // for (const rp of ur.permissions) {       // original (lesson)
-    for (const rp of ur.role.permissions) {     // CHANGED: permissions sit under ur.role
-      permissions.add(rp.permission.name);
+      const permissions = new Set<string>();
+      for (const ur of userRoles) {
+        for (const rp of ur.role.permissions) {
+          permissions.add(rp.permission.name);
+        }
+      }
+
+      return [...permissions];
     }
-  }
+  );
 
-  return permissions;
+  return new Set(cachedPermissions);
 }

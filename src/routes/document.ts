@@ -1,9 +1,9 @@
-// src/routes/documents.ts
-
+// src/routes/document.ts
 import { Router } from 'express';
 import { authenticate } from '../middleware/authenticate';
 import { requirePermission } from '../middleware/authorize';
 import { validate } from '../middleware/validate';
+import { conditionalGet } from '../middleware/etag'; // Generates ETag & handles 304 Not Modified
 import { prisma } from '../lib/prisma';
 import { documentQueue } from '../queues/document.queue';
 import {
@@ -14,9 +14,11 @@ import {
 import * as documentService from '../services/document.service';
 
 const router = Router();
+
+// Every document route requires a valid JWT
 router.use(authenticate);
 
-// List documents
+// List documents (paginated, filtered, sorted)
 router.get(
   '/',
   requirePermission('documents:read'),
@@ -34,7 +36,7 @@ router.get(
   }
 );
 
-// Get processing progress for a document
+// Get background processing progress for a document (not cached because status changes live)
 router.get(
   '/:id/processing-status',
   requirePermission('documents:read'),
@@ -54,6 +56,7 @@ router.get(
         });
       }
 
+      // Check BullMQ queue for live percentage progress if the job is still running
       const jobs = await documentQueue.getJobs(['active', 'waiting']);
       const activeJob = jobs.find((j) => j.data.documentId === documentId);
 
@@ -71,11 +74,12 @@ router.get(
   }
 );
 
-// Get a single document
+// Get a single document (uses Redis cache in service + ETag HTTP caching in middleware)
 router.get(
   '/:id',
   requirePermission('documents:read'),
   validate(documentParamsSchema),
+  conditionalGet('private, no-cache'), // <-- Intercepts res.json() to attach ETag & return 304 if unchanged
   async (req, res, next) => {
     try {
       const doc = await documentService.getDocument(
@@ -89,7 +93,7 @@ router.get(
   }
 );
 
-// Upload document & queue background processing (202 Accepted)
+// Upload document & queue background processing (returns 202 Accepted immediately)
 router.post(
   '/',
   requirePermission('documents:create'),
@@ -107,7 +111,7 @@ router.post(
   }
 );
 
-// Soft-delete document
+// Soft-delete document (triggers doc:deleted event which busts Redis cache)
 router.delete(
   '/:id',
   requirePermission('documents:delete'),
