@@ -4,6 +4,8 @@ import { authenticate } from '../middleware/authenticate';
 import { requirePermission } from '../middleware/authorize';
 import { validate } from '../middleware/validate';
 import { conditionalGet } from '../middleware/etag'; // Generates ETag & handles 304 Not Modified
+import { uploadLimiter } from '../middleware/rateLimiter'; // Enforces upload limits (5/hr free, 50/hr pro, 500/hr enterprise)
+import { trackSuspiciousActivity } from '../middleware/abuseDetection'; // Flags users scraping >50 unique docs in 5 min
 import { prisma } from '../lib/prisma';
 import { documentQueue } from '../queues/document.queue';
 import {
@@ -74,12 +76,13 @@ router.get(
   }
 );
 
-// Get a single document (uses Redis cache in service + ETag HTTP caching in middleware)
+// Get a single document (checks for scraping -> checks ETag -> reads from Redis/DB)
 router.get(
   '/:id',
   requirePermission('documents:read'),
   validate(documentParamsSchema),
-  conditionalGet('private, no-cache'), // <-- Intercepts res.json() to attach ETag & return 304 if unchanged
+  trackSuspiciousActivity,              // 1. Records unique document ID in Redis Set to detect scraping
+  conditionalGet('private, no-cache'),  // 2. Attaches ETag & returns 304 Not Modified if unchanged
   async (req, res, next) => {
     try {
       const doc = await documentService.getDocument(
@@ -96,6 +99,7 @@ router.get(
 // Upload document & queue background processing (returns 202 Accepted immediately)
 router.post(
   '/',
+  uploadLimiter,                        // Stacks on top of apiLimiter to prevent upload/worker flooding
   requirePermission('documents:create'),
   validate(createDocumentSchema),
   async (req, res, next) => {

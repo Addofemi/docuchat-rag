@@ -4,6 +4,7 @@ import { authenticate } from '../middleware/authenticate';
 import { requirePermission } from '../middleware/authorize';
 import { validate } from '../middleware/validate';
 import { conditionalGet } from '../middleware/etag'; // Generates ETag & handles 304 Not Modified
+import { chatLimiter } from '../middleware/rateLimiter'; // Limits AI/chat queries per minute by user tier
 import {
   listConversationsSchema,
   createConversationSchema,
@@ -21,7 +22,7 @@ router.get(
   '/',
   requirePermission('conversations:read'),
   validate(listConversationsSchema),
-  conditionalGet('private, no-cache'), // <-- Attaches ETag & returns 304 if conversation list hasn't changed
+  conditionalGet('private, no-cache'), // Attaches ETag & returns 304 if conversation list hasn't changed
   async (req, res, next) => {
     try {
       const result = await conversationService.listConversations(
@@ -53,9 +54,10 @@ router.post(
   }
 );
 
-// Send a message inside a conversation (runs atomically & busts cached conversation list)
+// Send a message inside a conversation (rate-limited per minute by tier, runs atomically, busts cache)
 router.post(
   '/:id/messages',
+  chatLimiter,                          // Stacks on top of apiLimiter (10/min free, 30/min pro, 100/min enterprise)
   requirePermission('conversations:create'),
   validate(sendMessageSchema),
   async (req, res, next) => {
