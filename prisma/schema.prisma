@@ -143,12 +143,13 @@ model Document {
 }
 
 model Chunk {
-  id         String   @id @default(cuid())
+  id         String                        @id @default(cuid())
   documentId String
   index      Int
   content    String
-  tokenCount Int      @default(0)
-  createdAt  DateTime @default(now())
+  tokenCount Int                           @default(0)
+  embedding  Unsupported("vector(1536)")?
+  createdAt  DateTime                      @default(now())
 
   document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
 

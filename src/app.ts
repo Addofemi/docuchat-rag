@@ -8,6 +8,7 @@ import './events/document.events';
 import './events/cache.events';
 import './events/security.events';
 import './queues/document.worker';
+import './events/ai.events';
 
 import express from 'express';
 import cors from 'cors';
