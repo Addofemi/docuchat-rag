@@ -9,7 +9,7 @@ import './events/cache.events';
 import './events/security.events';
 import './queues/document.worker';
 import './events/ai.events';
-
+import './events/ingestion.events';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';

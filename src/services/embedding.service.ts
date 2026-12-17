@@ -1,4 +1,5 @@
 // src/services/embedding.service.ts
+
 import crypto from 'crypto';
 import { openaiBreaker } from '../lib/http/openai.breaker';
 import { prisma } from '../lib/prisma';
