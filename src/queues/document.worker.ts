@@ -1,28 +1,37 @@
+// src/queues/document.worker.ts
 import { Worker, Job } from 'bullmq';
 import { redisConnection } from './connection';
 import { prisma } from '../lib/prisma';
 import { appEvents } from '../lib/events';
 import { splitIntoChunks, estimateTokens } from '../lib/chunker';
 import { deadLetterQueue } from './dead-letter.queue';
+import { logger } from '../lib/logger';
+import { activeQueueJobs, documentsProcessed } from '../lib/metrics';
 
 export const worker = new Worker(
   'document-processing',
   async (job: Job) => {
-    const { documentId, userId } = job.data;
-    console.log(
-      `Processing document ${documentId} (attempt ${job.attemptsMade + 1})`
-    );
+    const { documentId, userId, correlationId } = job.data;
 
-    const doc = await prisma.document.findUniqueOrThrow({
-      where: { id: documentId },
-    });
-
-    await prisma.document.update({
-      where: { id: documentId },
-      data: { status: 'processing', error: null },
+    // Track active job count (goes up when job starts, down in finally)
+    activeQueueJobs.inc({ queue: 'document-processing' });
+    logger.info('Processing document', {
+      correlationId,
+      documentId,
+      jobId: job.id,
+      attempt: job.attemptsMade + 1,
     });
 
     try {
+      const doc = await prisma.document.findUniqueOrThrow({
+        where: { id: documentId },
+      });
+
+      await prisma.document.update({
+        where: { id: documentId },
+        data: { status: 'processing', error: null },
+      });
+
       await job.updateProgress(10);
 
       const chunks = splitIntoChunks(doc.content, 500);
@@ -65,6 +74,9 @@ export const worker = new Worker(
         });
       }
       throw error;
+    } finally {
+      // Always decrement the gauge whether the job succeeded or failed
+      activeQueueJobs.dec({ queue: 'document-processing' });
     }
   },
   {
@@ -74,28 +86,41 @@ export const worker = new Worker(
 );
 
 worker.on('completed', (job) => {
-  console.log(`Job ${job.id} completed: ${job.returnvalue?.chunks} chunks`);
+  documentsProcessed.inc({ status: 'success' });
+  logger.info('Document job completed', {
+    jobId: job.id,
+    correlationId: job.data?.correlationId,
+    documentId: job.data?.documentId,
+    chunks: job.returnvalue?.chunks,
+  });
 });
 
 worker.on('failed', async (job, error) => {
-  console.error(
-    `Job ${job?.id} failed (attempt ${job?.attemptsMade}):`,
-    error.message
-  );
+  documentsProcessed.inc({ status: 'failed' });
+  logger.error('Document job failed', {
+    jobId: job?.id,
+    correlationId: job?.data?.correlationId,
+    documentId: job?.data?.documentId,
+    attempt: job?.attemptsMade,
+    error: error.message,
+  });
 
   if (job && job.attemptsMade >= (job.opts.attempts ?? 3)) {
-    console.error(`Job ${job.id} permanently failed. Moving to DLQ.`);
+    logger.error('Document job permanently failed; moving to DLQ', {
+      jobId: job.id,
+      correlationId: job.data?.correlationId,
+      documentId: job.data?.documentId,
+    });
     await deadLetterQueue.add('failed-document', {
       originalJobId: job.id,
       originalQueue: 'document-processing',
       data: job.data,
       error: error.message,
       failedAt: new Date().toISOString(),
-      attempts: job.attemptsMade,
     });
   }
 });
 
 worker.on('error', (error) => {
-  console.error('Worker error:', error);
+  logger.error('Worker error', { error: error.message });
 });

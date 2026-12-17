@@ -4,6 +4,7 @@ import { appEvents } from '../lib/events';
 import { DOC_EVENTS } from '../events/document.events';
 import { getUserPermissions } from './rbac.service';
 import { cacheGet, cacheSet, CACHE_TTL } from '../lib/cache';
+import { logger } from '../lib/logger';
 
 
 export interface ListDocumentsOptions {
@@ -76,10 +77,10 @@ export async function getDocument(documentId: string, userId: string) {
   // 1. Check Redis cache first
   let doc = await cacheGet<any>(cacheKey);
 
-  if (doc) {
-    console.log(`Cache HIT: ${cacheKey}`);
-  } else {
-    console.log(`Cache MISS: ${cacheKey} — querying database`);
+ if (doc) {
+  logger.debug('Cache HIT', { cacheKey, documentId, userId });
+} else {
+  logger.debug('Cache MISS — querying database', { cacheKey, documentId, userId });
     doc = await prisma.document.findFirst({
       where: {
         id: documentId,

@@ -1,5 +1,6 @@
 import IORedis from 'ioredis';
 import crypto from 'crypto';
+import { cacheOperations } from './metrics';
 
 export const cacheRedis = new IORedis({
   host: process.env.REDIS_HOST || 'localhost',
@@ -17,10 +18,15 @@ export const CACHE_TTL = {
 
 export async function cacheGet<T>(key: string): Promise<T | null> {
   const raw = await cacheRedis.get(key);
-  if (!raw) return null;
+  if (!raw) {
+    cacheOperations.inc({ operation: 'get', result: 'miss' });
+    return null;
+  }
   try {
+    cacheOperations.inc({ operation: 'get', result: 'hit' });
     return JSON.parse(raw) as T;
   } catch {
+    cacheOperations.inc({ operation: 'get', result: 'miss' });
     return null;
   }
 }
@@ -31,6 +37,7 @@ export async function cacheSet(
   ttlSeconds: number
 ): Promise<void> {
   await cacheRedis.set(key, JSON.stringify(value), 'EX', ttlSeconds);
+  cacheOperations.inc({ operation: 'set', result: 'ok' });
 }
 
 export async function cacheDel(key: string): Promise<void> {

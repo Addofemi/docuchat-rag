@@ -1,6 +1,7 @@
 // src/app.ts
 
 // Import event listeners and background workers so they register on startup
+
 import './events/auth.events';
 import './events/admin.events';
 import './events/document.events';
@@ -18,12 +19,18 @@ import { sanitizeInput } from './middleware/sanitize'; // Strips XSS/HTML tags f
 import { authenticate } from './middleware/authenticate';
 import { authLimiter, apiLimiter } from './middleware/rateLimiter';
 
+import { requestLogger } from './middleware/requestLogger';
+import { metricsMiddleware } from './middleware/metricsMiddleware';
+import { metricsRegistry } from './lib/metrics';
+import healthRoutes from './routes/health';
+
 // Import routes
 import webhookRoutes from './routes/webhooks';
 import { authRoutes } from './routes/auth.routes';
 import adminRoutes from './routes/admin';
 import documentRoutes from './routes/document';
 import chatRoutes from './routes/chat.routes';
+
 
 export const app = express();
 
@@ -100,7 +107,20 @@ app.use(
 
 // === 5. BODY PARSING & XSS INPUT SANITIZATION ===
 app.use(express.json());
+
 app.use(sanitizeInput); // Clean req.body, req.query, and req.params BEFORE validation or routes see them
+// === 6. OBSERVABILITY (LOGGING, CORRELATION IDs, METRICS & HEALTH) ===
+app.use(requestLogger);      // Assigns X-Correlation-Id and logs request/response lifecycle
+app.use(metricsMiddleware);  // Records HTTP request counts & latency histograms
+
+// Prometheus scrape endpoint (no auth required)
+app.get('/metrics', async (_req, res) => {
+  res.set('Content-Type', metricsRegistry.contentType);
+  res.send(await metricsRegistry.metrics());
+});
+
+// Liveness & readiness probes (/health/live, /health/ready)
+app.use(healthRoutes);
 
 // === HEALTH CHECK ===
 app.get('/health', (_req, res) => {

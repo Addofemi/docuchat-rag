@@ -1,4 +1,5 @@
 // src/middleware/error-handler.ts
+
 import { Request, Response, NextFunction } from 'express';
 import { AppError } from '../lib/errors';
 
