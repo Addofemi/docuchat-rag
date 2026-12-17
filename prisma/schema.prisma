@@ -162,6 +162,7 @@ model Message {
   documentId       String?
   role             String
   content          String
+  metadata         String?
   promptTokens     Int          @default(0)
   completionTokens Int          @default(0)
   costUsd          Float        @default(0)

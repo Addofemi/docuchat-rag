@@ -1,5 +1,7 @@
 import { prisma } from '../lib/prisma';
 import { NotFoundError } from '../lib/errors';
+import { semanticSearch } from './search.service';
+import { assembleContext, generateRAGResponse } from './rag.service';
 import {
   cacheGet,
   cacheSet,
@@ -89,71 +91,109 @@ export async function sendMessage(data: {
   userId: string;
   content: string;
   documentId?: string;
+  correlationId?: string;
 }) {
-  // If the message references a document, verify it exists and hasn't been soft-deleted
+  // 1. Verify conversation ownership (and referenced document, if provided)
+  const conversation = await prisma.conversation.findFirst({
+    where: { id: data.conversationId, userId: data.userId },
+  });
+  if (!conversation) {
+    throw new NotFoundError('Conversation not found');
+  }
+
   if (data.documentId) {
     const doc = await prisma.document.findFirst({
-      where: { id: data.documentId, deletedAt: null },
+      where: {
+        id: data.documentId,
+        userId: data.userId,
+        deletedAt: null,
+      },
     });
     if (!doc) {
       throw new NotFoundError('Document not found');
     }
   }
 
-  // Run all writes inside an ACID transaction so either everything succeeds or nothing is saved
-  const result = await prisma.$transaction(async (tx) => {
-    // 1. Verify the conversation belongs to this user
-    const conversation = await tx.conversation.findFirst({
-      where: { id: data.conversationId, userId: data.userId },
-    });
-    if (!conversation) {
-      throw new NotFoundError('Conversation not found');
-    }
+  // 2. Save user message & load recent history (before calling external APIs)
+  const { userMessage, conversationHistory } = await prisma.$transaction(
+    async (tx) => {
+      const msg = await tx.message.create({
+        data: {
+          conversationId: data.conversationId,
+          documentId: data.documentId,
+          role: 'user',
+          content: data.content,
+        },
+      });
 
-    // 2. Create the user's message
-    const userMessage = await tx.message.create({
+      const history = await tx.message.findMany({
+        where: { conversationId: data.conversationId },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+        select: { role: true, content: true },
+      });
+
+      return {
+        userMessage: msg,
+        conversationHistory: history.reverse(),
+      };
+    }
+  );
+
+  // 3. RAG pipeline — runs OUTSIDE the DB transaction so OpenAI latency doesn't hold DB locks
+  const searchResults = await semanticSearch({
+    query: data.content,
+    userId: data.userId,
+    documentId: data.documentId,
+    correlationId: data.correlationId,
+  });
+
+  const context = assembleContext(searchResults);
+
+  const ragResponse = await generateRAGResponse({
+    question: data.content,
+    context,
+    conversationHistory,
+    userId: data.userId,
+    conversationId: data.conversationId,
+    correlationId: data.correlationId,
+  });
+
+  // 4. Save assistant message with tokens, cost & citation metadata, and touch updatedAt
+  const assistantMessage = await prisma.$transaction(async (tx) => {
+    const msg = await tx.message.create({
       data: {
         conversationId: data.conversationId,
         documentId: data.documentId,
-        role: 'user',
-        content: data.content,
+        role: 'assistant',
+        content: ragResponse.answer,
+        promptTokens: ragResponse.tokensUsed.prompt,
+        completionTokens: ragResponse.tokensUsed.completion,
+        costUsd: ragResponse.costUsd,
+        metadata: JSON.stringify({
+          model: ragResponse.model,
+          citations: ragResponse.citations,
+          contextChunks: context.chunks.length,
+        }),
       },
     });
 
-    // 3. Touch the conversation's updatedAt so it bubbles to the top of the list
     await tx.conversation.update({
       where: { id: data.conversationId },
       data: { updatedAt: new Date() },
     });
 
-    // 4. Placeholder assistant message until Week 4 RAG pipeline
-    const assistantMessage = await tx.message.create({
-      data: {
-        conversationId: data.conversationId,
-        documentId: data.documentId,
-        role: 'assistant',
-        content: 'AI response placeholder (Week 4)',
-        promptTokens: 0,
-        completionTokens: 0,
-        costUsd: 0,
-      },
-    });
-
-    // 5. Log usage atomically
-    await tx.usageLog.create({
-      data: {
-        userId: data.userId,
-        action: 'chat',
-        tokens: 0,
-        costUsd: 0,
-      },
-    });
-
-    return { userMessage, assistantMessage };
+    return msg;
   });
 
   // Bust cached conversation lists so lastMessage, messageCount, and sort order update immediately
   await cacheDelPattern(`conversations:${data.userId}:*`);
 
-  return result;
+  return {
+    userMessage,
+    assistantMessage: {
+      ...assistantMessage,
+      citations: ragResponse.citations,
+    },
+  };
 }

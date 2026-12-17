@@ -67,6 +67,7 @@ router.post(
         userId: req.user!.id,
         content: req.body.content,
         documentId: req.body.documentId,
+        correlationId: req.correlationId,
       });
       res.status(201).json({ success: true, data: result });
     } catch (error) {

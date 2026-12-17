@@ -31,3 +31,29 @@ appEvents.on(AI_EVENTS.EMBEDDING_GENERATED, async (data) => {
     });
   }
 });
+
+appEvents.on('ai:chat-completed', async (data) => {
+  try {
+    await prisma.usageLog.create({
+      data: {
+        userId: data.userId,
+        action: 'chat_completed',
+        tokens: (data.promptTokens ?? 0) + (data.completionTokens ?? 0),
+        costUsd: data.costUsd ?? 0,
+        metadata: JSON.stringify({
+          conversationId: data.conversationId,
+          correlationId: data.correlationId,
+          model: data.model,
+          promptTokens: data.promptTokens,
+          completionTokens: data.completionTokens,
+        }),
+      },
+    });
+  } catch (error) {
+    logger.error('Failed to log chat completion usage', {
+      error: (error as Error).message,
+      userId: data.userId,
+      conversationId: data.conversationId,
+    });
+  }
+});
